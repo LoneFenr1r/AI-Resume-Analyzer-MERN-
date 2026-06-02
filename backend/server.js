@@ -9,13 +9,23 @@ import { fileURLToPath } from 'url'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 
 
+import connectDB from './config/db.js'
+import ResumeAnalysis from './models/ResumeAnalysis.js'
+
 dotenv.config()
+
+
+connectDB()
 
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
 const app = express()
+
+// =====================================================
+// CHANGE THIS IF YOUR BACKEND RUNS ON A DIFFERENT PORT
+// =====================================================
 const PORT = process.env.PORT || 5000
 
 app.use(cors())
@@ -137,6 +147,49 @@ app.get('/api/health', (req, res) => {
   res.json({ message: 'Backend is running' })
 })
 
+// =====================================================
+// NEW API ENDPOINT: GET ALL ANALYSES (NEW)
+// Returns all saved resume analyses sorted by newest first
+// =====================================================
+app.get('/api/analyses', async (req, res) => {
+  try {
+    const analyses = await ResumeAnalysis.find()
+      .sort({ createdAt: -1 })
+      .limit(100)
+
+    console.log(`📊 Retrieved ${analyses.length} analyses from MongoDB`)
+    res.json(analyses)
+  } catch (error) {
+    console.error('Error fetching analyses:', error)
+    res.status(500).json({
+      message: 'Failed to fetch analyses',
+    })
+  }
+})
+
+// =====================================================
+// NEW API ENDPOINT: DELETE AN ANALYSIS (NEW)
+// Deletes a specific analysis by ID
+// =====================================================
+app.delete('/api/analyses/:id', async (req, res) => {
+  try {
+    const { id } = req.params
+
+    const deletedAnalysis = await ResumeAnalysis.findByIdAndDelete(id)
+
+    if (!deletedAnalysis) {
+      return res.status(404).json({ message: 'Analysis not found' })
+    }
+
+    console.log('🗑️ Analysis deleted:', id)
+    res.json({ message: 'Analysis deleted successfully', id: id })
+  } catch (error) {
+    console.error('Error deleting analysis:', error)
+    res.status(500).json({
+      message: 'Failed to delete analysis',
+    })
+  }
+})
 
 app.post('/api/analyze', upload.single('file'), async (req, res) => {
   try {
@@ -160,12 +213,37 @@ app.post('/api/analyze', upload.single('file'), async (req, res) => {
    
     const analysis = await analyzeResumeWithGemini(resumeText)
 
-    
+    // =====================================================
+    // SAVE TO MONGODB (NEW)
+    // Store the analysis result in MongoDB database
+    // =====================================================
+    try {
+      const resumeName = req.file.originalname || 'resume.pdf'
+
+      const newAnalysis = new ResumeAnalysis({
+        resumeName: resumeName,
+        score: analysis.score,
+        strengths: analysis.strengths || [],
+        weaknesses: analysis.weaknesses || [],
+        missingSkills: analysis.missingSkills || [],
+        suggestions: analysis.suggestions || [],
+      })
+
+      const savedAnalysis = await newAnalysis.save()
+      console.log('✅ Analysis saved to MongoDB with ID:', savedAnalysis._id)
+
+      // Include the MongoDB ID in the response
+      analysis._id = savedAnalysis._id
+      analysis.resumeName = resumeName
+    } catch (mongoError) {
+      console.error('⚠️ Warning: Could not save to MongoDB:', mongoError.message)
+      // Continue anyway - return the analysis even if saving failed
+    }
+
     fs.unlink(req.file.path, (err) => {
       if (err) console.error('Error deleting file:', err)
     })
 
-   
     res.json(analysis)
   } catch (error) {
     console.error('Error in /api/analyze:', error)
@@ -207,4 +285,5 @@ app.use((error, req, res, next) => {
 app.listen(PORT, () => {
   console.log(`🚀 Backend running on http://localhost:${PORT}`)
   console.log('📌 Make sure your Gemini API key is set in .env file')
+  console.log('📊 Make sure MongoDB URI is set in .env file')
 })
